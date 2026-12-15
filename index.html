@@ -6,11 +6,9 @@
     <title>Omer</title>
     <link rel="icon" type="image/png" href="favicon.png">
     <script>
-        // The painting is drawn by the script at the end of the page. Mark the
+        // The picture is drawn by the script at the end of the page. Mark the
         // page early so the plain image never flashes before the first stroke.
-        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-            document.documentElement.classList.add('painted');
-        }
+        document.documentElement.classList.add('painted');
     </script>
     <style>
         * {
@@ -37,30 +35,22 @@
             position: relative;
         }
 
-        body::before,
-        body::after {
+        body::before {
             content: '';
             position: absolute;
             inset: 0;
             pointer-events: none;
+            background-image:
+                url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch' seed='4'/%3E%3CfeColorMatrix values='0 0 0 0 0.36  0 0 0 0 0.29  0 0 0 0 0.18  0.88 0 0 0 -0.33'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+                url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1400' height='1400'%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.0035 0.005' numOctaves='4' seed='11'/%3E%3CfeColorMatrix values='0 0 0 0 0.45  0 0 0 0 0.36  0 0 0 0 0.2  0.36 0 0 0 -0.144'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3C/svg%3E");
+            background-size: 320px 320px, cover;
+            background-position: 0 0, center;
+            background-repeat: repeat, no-repeat;
         }
 
-        body::before {
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1400' height='1400'%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.0035 0.005' numOctaves='4' seed='11'/%3E%3CfeColorMatrix values='0 0 0 0 0.45  0 0 0 0 0.36  0 0 0 0 0.2  0.9 0 0 0 -0.36'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3C/svg%3E");
-            background-size: cover;
-            background-position: center;
-            opacity: 0.4;
-        }
-
-        body::after {
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch' seed='4'/%3E%3CfeColorMatrix values='0 0 0 0 0.36  0 0 0 0 0.29  0 0 0 0 0.18  1.6 0 0 0 -0.6'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
-            background-size: 320px 320px;
-            opacity: 0.55;
-        }
-
+        /* No z-index here: the canvas has to blend with the paper behind it. */
         .frame {
             position: relative;
-            z-index: 1;
             max-width: 420px;
             width: 90%;
             line-height: 0;
@@ -79,6 +69,8 @@
             inset: 0;
             width: 100%;
             height: 100%;
+            /* Watercolour is see-through: it darkens the paper under it. */
+            mix-blend-mode: multiply;
         }
 
         /* While the script paints, the image only holds the space. */
@@ -102,7 +94,8 @@
         'use strict';
 
         var root = document.documentElement;
-        if (!root.classList.contains('painted')) return;
+        var img = document.getElementById('art');
+        var canvas = document.getElementById('paint');
 
         // How long each part of the loop lasts, in milliseconds.
         var TIMING = { wait: 600, paintOn: 5200, hold: 7000, paintOff: 3800, blank: 1400 };
@@ -110,8 +103,11 @@
         // Width of the small map that decides the order paint arrives in.
         var MAP_WIDTH = 192;
 
-        var img = document.getElementById('art');
-        var canvas = document.getElementById('paint');
+        // Width the picture is turned into a watercolour at.
+        var WORK_WIDTH = 640;
+
+        // People who ask for less motion get the finished picture, standing still.
+        var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
         function showPlainImage() {
             root.classList.remove('painted');
@@ -119,24 +115,19 @@
 
         var VERTEX = [
             'attribute vec2 aPos;',
+            'uniform float uFlip;',
             'varying vec2 vUv;',
             'void main() {',
-            '  vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);',
+            '  float y = mix(0.5 - aPos.y * 0.5, aPos.y * 0.5 + 0.5, uFlip);',
+            '  vUv = vec2(aPos.x * 0.5 + 0.5, y);',
             '  gl_Position = vec4(aPos, 0.0, 1.0);',
             '}'
         ].join('\n');
 
-        // uAmount is how much of the picture is painted, 0 to 1.
-        // uMap holds two orders: red for painting on, green for painting off.
-        var FRAGMENT = [
+        var NOISE = [
             'precision highp float;',
             'varying vec2 vUv;',
-            'uniform sampler2D uImage;',
-            'uniform sampler2D uMap;',
-            'uniform float uAmount;',
-            'uniform float uOff;',
             'uniform float uAspect;',
-            '',
             'float hash(vec2 p) {',
             '  p = fract(p * vec2(123.34, 456.21));',
             '  p += dot(p, p + 45.32);',
@@ -159,16 +150,122 @@
             '  }',
             '  return v / 0.9375;',
             '}',
+            '// Distance to the nearest side of the picture, in picture widths.',
+            'float toEdge() {',
+            '  return min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y) * uAspect);',
+            '}'
+        ].join('\n');
+
+        // Step 1, run once: flatten the picture into patches of even colour
+        // with clean borders, the way a brush lays down a wash. For each point
+        // it looks at the four squares around it and takes the average of the
+        // calmest one. A small wobble keeps the borders from looking ruled.
+        var FLATTEN = NOISE + [
             '',
+            'uniform sampler2D uImage;',
+            'uniform vec2 uTexel;',
+            'const int R = 5;',
             'void main() {',
-            '  vec4 art = texture2D(uImage, vUv);',
+            '  vec2 p = vec2(vUv.x, vUv.y * uAspect);',
+            '  vec2 uv = vUv + (vec2(fbm(p * 38.0 + 2.0), fbm(p * 38.0 + 60.0)) - 0.5) * 0.009;',
+            '  vec3 m0 = vec3(0.0); vec3 m1 = vec3(0.0); vec3 m2 = vec3(0.0); vec3 m3 = vec3(0.0);',
+            '  vec3 s0 = vec3(0.0); vec3 s1 = vec3(0.0); vec3 s2 = vec3(0.0); vec3 s3 = vec3(0.0);',
+            '  vec3 c;',
+            '  for (int j = -R; j <= 0; j++) for (int i = -R; i <= 0; i++) {',
+            '    c = texture2D(uImage, uv + vec2(float(i), float(j)) * uTexel).rgb; m0 += c; s0 += c * c;',
+            '  }',
+            '  for (int j = -R; j <= 0; j++) for (int i = 0; i <= R; i++) {',
+            '    c = texture2D(uImage, uv + vec2(float(i), float(j)) * uTexel).rgb; m1 += c; s1 += c * c;',
+            '  }',
+            '  for (int j = 0; j <= R; j++) for (int i = 0; i <= R; i++) {',
+            '    c = texture2D(uImage, uv + vec2(float(i), float(j)) * uTexel).rgb; m2 += c; s2 += c * c;',
+            '  }',
+            '  for (int j = 0; j <= R; j++) for (int i = -R; i <= 0; i++) {',
+            '    c = texture2D(uImage, uv + vec2(float(i), float(j)) * uTexel).rgb; m3 += c; s3 += c * c;',
+            '  }',
+            '  float n = float((R + 1) * (R + 1));',
+            '  m0 /= n; m1 /= n; m2 /= n; m3 /= n;',
+            '  vec3 v;',
+            '  v = abs(s0 / n - m0 * m0); float best = v.r + v.g + v.b; vec3 colour = m0;',
+            '  v = abs(s1 / n - m1 * m1); float spread = v.r + v.g + v.b;',
+            '  if (spread < best) { best = spread; colour = m1; }',
+            '  v = abs(s2 / n - m2 * m2); spread = v.r + v.g + v.b;',
+            '  if (spread < best) { best = spread; colour = m2; }',
+            '  v = abs(s3 / n - m3 * m3); spread = v.r + v.g + v.b;',
+            '  if (spread < best) { best = spread; colour = m3; }',
+            '  gl_FragColor = vec4(colour, 1.0);',
+            '}'
+        ].join('\n');
+
+        // Step 2, run once: turn the flat patches into watercolour. The result
+        // is how much light each spot lets through to the paper (white = bare
+        // paper). Thicker paint is the same colour raised to a higher power.
+        var WATERCOLOUR = NOISE + [
+            '',
+            'uniform sampler2D uFlat;',
+            'uniform vec2 uTexel;',
+            'const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);',
+            'void main() {',
+            '  vec2 p = vec2(vUv.x, vUv.y * uAspect);',
+            '  vec3 c = texture2D(uFlat, vUv).rgb;',
+            '',
+            '  // Pigment settles where one wash meets another, drawing a darker line.',
+            '  vec2 dx = vec2(uTexel.x * 1.5, 0.0);',
+            '  vec2 dy = vec2(0.0, uTexel.y * 1.5);',
+            '  vec3 gx = texture2D(uFlat, vUv + dx).rgb - texture2D(uFlat, vUv - dx).rgb;',
+            '  vec3 gy = texture2D(uFlat, vUv + dy).rgb - texture2D(uFlat, vUv - dy).rgb;',
+            '  float line = smoothstep(0.03, 0.26, sqrt(dot(gx, gx) + dot(gy, gy)));',
+            '',
+            '  // Watercolour cannot go as dark as oil: lift the shadows, and make',
+            '  // the colours cleaner.',
+            '  vec3 t = pow(c, vec3(0.50));',
+            '  float grey = dot(t, LUMA);',
+            '  t = clamp(mix(vec3(grey), t, 1.75), 0.0, 1.0);',
+            '',
+            '  // A painter builds tone in a few layers, not a smooth blend: snap',
+            '  // the lightness part of the way to six steps, with wavering borders.',
+            '  float level = (grey + (fbm(p * 20.0 + 70.0) - 0.5) * 0.07) * 6.0;',
+            '  float stepped = (floor(level) + smoothstep(0.30, 0.70, fract(level))) / 6.0;',
+            '  t = clamp(t * mix(1.0, stepped / max(grey, 0.03), 0.65), 0.0, 1.0);',
+            '  t = mix(vec3(0.07), vec3(1.0), t);',
+            '',
+            '  // Watercolour darks are mixed, warm browns, not a flat grey.',
+            '  t = clamp(t * mix(vec3(1.0), vec3(1.10, 0.97, 0.88), (1.0 - grey) * 0.8), 0.0, 1.0);',
+            '',
+            '  // How thick the paint lies: uneven across a wash, with blooms,',
+            '  // a little in the grain of the paper, and heavier along the lines.',
+            '  float thick = 1.0',
+            '              + (fbm(p * 4.5 + 11.0) - 0.5) * 0.55',
+            '              + (fbm(p * 14.0 + 30.0) - 0.5) * 0.25',
+            '              + (noise(p * 170.0) - 0.5) * 0.13 * (1.0 - grey)',
+            '              + line * 0.60;',
+            '',
+            '  // The washes thin out toward the border in an uneven shape instead',
+            '  // of filling a box.',
+            '  float fade = smoothstep(0.0, 0.20, toEdge() + (fbm(p * 3.0 + 3.0) - 0.5) * 0.20);',
+            '  thick *= mix(0.38, 1.0, fade);',
+            '',
+            '  gl_FragColor = vec4(pow(t, vec3(max(thick, 0.0))), 1.0);',
+            '}'
+        ].join('\n');
+
+        // Every frame: show the watercolour as far as it has been painted.
+        // uAmount is how much of the picture is painted, 0 to 1.
+        // uMap holds two orders: red for painting on, green for painting off.
+        var REVEAL = NOISE + [
+            '',
+            'uniform sampler2D uWater;',
+            'uniform sampler2D uMap;',
+            'uniform float uAmount;',
+            'uniform float uOff;',
+            'void main() {',
+            '  vec3 water = max(texture2D(uWater, vUv).rgb, vec3(0.003));',
             '  vec2 map = texture2D(uMap, vUv).rg;',
             '  vec2 p = vec2(vUv.x, vUv.y * uAspect);',
             '',
             '  // Uneven outer edge, as paint stops short of a ruled line.',
-            '  float toEdge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y) * uAspect);',
             '  float wobble = fbm(p * 7.0 + 3.1) * 0.030 + fbm(p * 34.0 + 9.7) * 0.012;',
-            '  float inside = smoothstep(0.0, 0.007, toEdge - wobble);',
+            '  float inside = smoothstep(0.0, 0.007, toEdge() - wobble);',
             '',
             '  // When this spot gets its paint. Noise at two sizes makes the front ragged.',
             '  float order = mix(map.r, map.g, uOff)',
@@ -183,13 +280,13 @@
             '  float later = order + 0.09 + (fbm(p * 13.0 + 91.0) - 0.5) * 0.16;',
             '  float full = smoothstep(0.0, edge, reach - later);',
             '  float tooth = mix(1.0 - 0.28 * noise(p * 190.0), 1.0, full);',
-            '  float alpha = wash * mix(0.58, 1.0, full) * tooth * inside * art.a;',
+            '  float thick = wash * mix(0.45, 1.0, full) * tooth * inside;',
             '',
             '  // Pigment gathers a little where a wet wash stops.',
             '  float rim = wash * (1.0 - smoothstep(edge, edge * 5.0, reach - order));',
-            '  vec3 colour = art.rgb * (1.0 - 0.16 * rim);',
+            '  thick *= 1.0 + 0.35 * rim;',
             '',
-            '  gl_FragColor = vec4(colour * alpha, alpha);',
+            '  gl_FragColor = vec4(pow(water, vec3(thick)), 1.0);',
             '}'
         ].join('\n');
 
@@ -203,6 +300,22 @@
             return shader;
         }
 
+        function program(gl, fragment) {
+            var id = gl.createProgram();
+            gl.attachShader(id, compile(gl, gl.VERTEX_SHADER, VERTEX));
+            gl.attachShader(id, compile(gl, gl.FRAGMENT_SHADER, fragment));
+            gl.bindAttribLocation(id, 0, 'aPos');
+            gl.linkProgram(id);
+            if (!gl.getProgramParameter(id, gl.LINK_STATUS)) {
+                throw new Error(gl.getProgramInfoLog(id));
+            }
+            return {
+                use: function () { gl.useProgram(id); },
+                at: function (name) { return gl.getUniformLocation(id, name); }
+            };
+        }
+
+        // Each texture lives on its own unit and stays bound there.
         function texture(gl, unit, source, width, height) {
             var tex = gl.createTexture();
             gl.activeTexture(gl.TEXTURE0 + unit);
@@ -217,6 +330,18 @@
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
             }
             return tex;
+        }
+
+        // An empty texture that a step can draw its result into.
+        function drawingSurface(gl, unit, width, height) {
+            var tex = texture(gl, unit, null, width, height);
+            var surface = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, surface);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                throw new Error('Cannot draw into a texture on this device');
+            }
+            return surface;
         }
 
         // Replace each value by its rank, so the values spread evenly over 0..1
@@ -329,6 +454,7 @@
         // Where the loop is at a given time: how much is painted, and whether
         // the paint is coming off.
         function stateAt(ms) {
+            if (still) return { amount: 1, off: 0 };
             var t = ms - TIMING.wait;
             if (t < 0) return { amount: 0, off: 0 };
             var loop = TIMING.paintOn + TIMING.hold + TIMING.paintOff + TIMING.blank;
@@ -342,33 +468,50 @@
         }
 
         function start() {
-            var gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
+            var gl = canvas.getContext('webgl', { alpha: true, antialias: false });
             if (!gl) throw new Error('WebGL is not available');
-
-            var program = gl.createProgram();
-            gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX));
-            gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT));
-            gl.linkProgram(program);
-            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-                throw new Error(gl.getProgramInfoLog(program));
-            }
-            gl.useProgram(program);
 
             var quad = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, quad);
             gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-            var aPos = gl.getAttribLocation(program, 'aPos');
-            gl.enableVertexAttribArray(aPos);
-            gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
+            var aspect = img.naturalHeight / img.naturalWidth;
+            var workW = Math.min(WORK_WIDTH, img.naturalWidth);
+            var workH = Math.round(workW * aspect);
             var map = buildOrderMap(img);
+
+            // Texture units: 0 the picture, 1 the order map, 2 the flat
+            // patches, 3 the finished watercolour.
             texture(gl, 0, img);
             texture(gl, 1, map.data, map.width, map.height);
-            gl.uniform1i(gl.getUniformLocation(program, 'uImage'), 0);
-            gl.uniform1i(gl.getUniformLocation(program, 'uMap'), 1);
-            gl.uniform1f(gl.getUniformLocation(program, 'uAspect'), img.naturalHeight / img.naturalWidth);
-            var uAmount = gl.getUniformLocation(program, 'uAmount');
-            var uOff = gl.getUniformLocation(program, 'uOff');
+            var flatSurface = drawingSurface(gl, 2, workW, workH);
+            var waterSurface = drawingSurface(gl, 3, workW, workH);
+
+            function runOnce(shader, surface, input, inputUnit) {
+                var step = program(gl, shader);
+                step.use();
+                gl.bindFramebuffer(gl.FRAMEBUFFER, surface);
+                gl.viewport(0, 0, workW, workH);
+                gl.uniform1i(step.at(input), inputUnit);
+                gl.uniform2f(step.at('uTexel'), 1 / workW, 1 / workH);
+                gl.uniform1f(step.at('uAspect'), aspect);
+                gl.uniform1f(step.at('uFlip'), 1);
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            }
+            runOnce(FLATTEN, flatSurface, 'uImage', 0);
+            runOnce(WATERCOLOUR, waterSurface, 'uFlat', 2);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+            var reveal = program(gl, REVEAL);
+            reveal.use();
+            gl.uniform1i(reveal.at('uWater'), 3);
+            gl.uniform1i(reveal.at('uMap'), 1);
+            gl.uniform1f(reveal.at('uAspect'), aspect);
+            gl.uniform1f(reveal.at('uFlip'), 0);
+            var uAmount = reveal.at('uAmount');
+            var uOff = reveal.at('uOff');
 
             function fit() {
                 var scale = Math.min(window.devicePixelRatio || 1, 2);
@@ -379,6 +522,14 @@
                     canvas.height = h;
                 }
                 gl.viewport(0, 0, canvas.width, canvas.height);
+            }
+
+            function draw(ms) {
+                fit();
+                var state = stateAt(ms);
+                gl.uniform1f(uAmount, state.amount);
+                gl.uniform1f(uOff, state.off);
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
             }
 
             var elapsed = 0;
@@ -392,14 +543,7 @@
                 // jumping ahead.
                 if (last !== null && now - last < 500) elapsed += now - last;
                 last = now;
-
-                fit();
-                var state = stateAt(elapsed);
-                gl.uniform1f(uAmount, state.amount);
-                gl.uniform1f(uOff, state.off);
-                gl.clearColor(0, 0, 0, 0);
-                gl.clear(gl.COLOR_BUFFER_BIT);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                draw(elapsed);
                 requestAnimationFrame(frame);
             }
 
@@ -408,7 +552,14 @@
                 showPlainImage();
             });
 
-            requestAnimationFrame(frame);
+            if (still) {
+                draw(0);
+                window.addEventListener('resize', function () {
+                    if (!stopped) requestAnimationFrame(function () { draw(0); });
+                });
+            } else {
+                requestAnimationFrame(frame);
+            }
         }
 
         function begin() {
