@@ -5,6 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Omer</title>
     <link rel="icon" type="image/png" href="favicon.png">
+    <script>
+        // The painting is drawn by the script at the end of the page. Mark the
+        // page early so the plain image never flashes before the first stroke.
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            document.documentElement.classList.add('painted');
+        }
+    </script>
     <style>
         * {
             margin: 0;
@@ -18,48 +25,408 @@
             overflow: hidden;
         }
 
+        /* Cream paper: a flat colour, soft uneven patches, then fine grain. */
+        html {
+            background-color: #ece5d4;
+        }
+
         body {
             display: flex;
             justify-content: center;
             align-items: center;
-            background-color: #dac6a3;
             position: relative;
         }
 
-        body::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            opacity: 0.035;
-            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 600 600' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)'/%3E%3C/svg%3E");
-            pointer-events: none;
-        }
-
+        body::before,
         body::after {
             content: '';
             position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: radial-gradient(ellipse at center, transparent 0%, transparent 40%, rgba(80, 70, 60, 0.05) 100%);
+            inset: 0;
             pointer-events: none;
         }
 
-        img {
-            max-width: 420px;
-            width: 90%;
-            height: auto;
-            border: 1px solid #d4c9b3;
+        body::before {
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1400' height='1400'%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.0035 0.005' numOctaves='4' seed='11'/%3E%3CfeColorMatrix values='0 0 0 0 0.45  0 0 0 0 0.36  0 0 0 0 0.2  0.9 0 0 0 -0.36'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3C/svg%3E");
+            background-size: cover;
+            background-position: center;
+            opacity: 0.4;
+        }
+
+        body::after {
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320'%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch' seed='4'/%3E%3CfeColorMatrix values='0 0 0 0 0.36  0 0 0 0 0.29  0 0 0 0 0.18  1.6 0 0 0 -0.6'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+            background-size: 320px 320px;
+            opacity: 0.55;
+        }
+
+        .frame {
             position: relative;
             z-index: 1;
+            max-width: 420px;
+            width: 90%;
+            line-height: 0;
+        }
+
+        .frame img {
+            display: block;
+            width: 100%;
+            height: auto;
+            border: 1px solid #d4c9b3;
+        }
+
+        .frame canvas {
+            display: none;
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* While the script paints, the image only holds the space. */
+        .painted .frame img {
+            visibility: hidden;
+        }
+
+        .painted .frame canvas {
+            display: block;
         }
     </style>
 </head>
 <body>
-    <img src="brady-renaissance.png" alt="">
+    <div class="frame">
+        <img id="art" src="brady-renaissance.png" alt="">
+        <canvas id="paint" aria-hidden="true"></canvas>
+    </div>
+
+    <script>
+    (function () {
+        'use strict';
+
+        var root = document.documentElement;
+        if (!root.classList.contains('painted')) return;
+
+        // How long each part of the loop lasts, in milliseconds.
+        var TIMING = { wait: 600, paintOn: 5200, hold: 7000, paintOff: 3800, blank: 1400 };
+
+        // Width of the small map that decides the order paint arrives in.
+        var MAP_WIDTH = 192;
+
+        var img = document.getElementById('art');
+        var canvas = document.getElementById('paint');
+
+        function showPlainImage() {
+            root.classList.remove('painted');
+        }
+
+        var VERTEX = [
+            'attribute vec2 aPos;',
+            'varying vec2 vUv;',
+            'void main() {',
+            '  vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);',
+            '  gl_Position = vec4(aPos, 0.0, 1.0);',
+            '}'
+        ].join('\n');
+
+        // uAmount is how much of the picture is painted, 0 to 1.
+        // uMap holds two orders: red for painting on, green for painting off.
+        var FRAGMENT = [
+            'precision highp float;',
+            'varying vec2 vUv;',
+            'uniform sampler2D uImage;',
+            'uniform sampler2D uMap;',
+            'uniform float uAmount;',
+            'uniform float uOff;',
+            'uniform float uAspect;',
+            '',
+            'float hash(vec2 p) {',
+            '  p = fract(p * vec2(123.34, 456.21));',
+            '  p += dot(p, p + 45.32);',
+            '  return fract(p.x * p.y);',
+            '}',
+            'float noise(vec2 p) {',
+            '  vec2 i = floor(p);',
+            '  vec2 f = fract(p);',
+            '  vec2 u = f * f * (3.0 - 2.0 * f);',
+            '  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),',
+            '             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);',
+            '}',
+            'float fbm(vec2 p) {',
+            '  float v = 0.0;',
+            '  float a = 0.5;',
+            '  for (int i = 0; i < 4; i++) {',
+            '    v += a * noise(p);',
+            '    p = p * 2.03 + 17.7;',
+            '    a *= 0.5;',
+            '  }',
+            '  return v / 0.9375;',
+            '}',
+            '',
+            'void main() {',
+            '  vec4 art = texture2D(uImage, vUv);',
+            '  vec2 map = texture2D(uMap, vUv).rg;',
+            '  vec2 p = vec2(vUv.x, vUv.y * uAspect);',
+            '',
+            '  // Uneven outer edge, as paint stops short of a ruled line.',
+            '  float toEdge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y) * uAspect);',
+            '  float wobble = fbm(p * 7.0 + 3.1) * 0.030 + fbm(p * 34.0 + 9.7) * 0.012;',
+            '  float inside = smoothstep(0.0, 0.007, toEdge - wobble);',
+            '',
+            '  // When this spot gets its paint. Noise at two sizes makes the front ragged.',
+            '  float order = mix(map.r, map.g, uOff)',
+            '              + (fbm(p * 26.0 + 41.0) - 0.5) * 0.14',
+            '              + (fbm(p * 85.0 + 5.0) - 0.5) * 0.05;',
+            '  float reach = uAmount * 1.40 - 0.11;',
+            '  float edge = 0.012;',
+            '',
+            '  // Two layers with hard edges: a thin first wash, then a second pass',
+            '  // a little behind it that brings the colour to full strength.',
+            '  float wash = smoothstep(0.0, edge, reach - order);',
+            '  float later = order + 0.09 + (fbm(p * 13.0 + 91.0) - 0.5) * 0.16;',
+            '  float full = smoothstep(0.0, edge, reach - later);',
+            '  float tooth = mix(1.0 - 0.28 * noise(p * 190.0), 1.0, full);',
+            '  float alpha = wash * mix(0.58, 1.0, full) * tooth * inside * art.a;',
+            '',
+            '  // Pigment gathers a little where a wet wash stops.',
+            '  float rim = wash * (1.0 - smoothstep(edge, edge * 5.0, reach - order));',
+            '  vec3 colour = art.rgb * (1.0 - 0.16 * rim);',
+            '',
+            '  gl_FragColor = vec4(colour * alpha, alpha);',
+            '}'
+        ].join('\n');
+
+        function compile(gl, type, source) {
+            var shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                throw new Error(gl.getShaderInfoLog(shader));
+            }
+            return shader;
+        }
+
+        function texture(gl, unit, source, width, height) {
+            var tex = gl.createTexture();
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            if (width) {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+            } else {
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+            }
+            return tex;
+        }
+
+        // Replace each value by its rank, so the values spread evenly over 0..1
+        // and the painted area grows at a steady pace.
+        function ranked(values) {
+            var n = values.length;
+            var index = new Uint32Array(n);
+            for (var i = 0; i < n; i++) index[i] = i;
+            index.sort(function (a, b) { return values[a] - values[b]; });
+            var out = new Float32Array(n);
+            for (var r = 0; r < n; r++) out[index[r]] = r / (n - 1);
+            return out;
+        }
+
+        function boxBlur(values, w, h, radius) {
+            var tmp = new Float32Array(values.length);
+            var out = new Float32Array(values.length);
+            var x, y, k, sum, count;
+            for (y = 0; y < h; y++) {
+                for (x = 0; x < w; x++) {
+                    sum = 0; count = 0;
+                    for (k = -radius; k <= radius; k++) {
+                        if (x + k >= 0 && x + k < w) { sum += values[y * w + x + k]; count++; }
+                    }
+                    tmp[y * w + x] = sum / count;
+                }
+            }
+            for (y = 0; y < h; y++) {
+                for (x = 0; x < w; x++) {
+                    sum = 0; count = 0;
+                    for (k = -radius; k <= radius; k++) {
+                        if (y + k >= 0 && y + k < h) { sum += tmp[(y + k) * w + x]; count++; }
+                    }
+                    out[y * w + x] = sum / count;
+                }
+            }
+            return out;
+        }
+
+        // Soft blotches: smooth random values at three sizes, added together.
+        function blotches(w, h, seed) {
+            function rand(x, y, s) {
+                var v = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453;
+                return v - Math.floor(v);
+            }
+            function smooth(x, y, s) {
+                var xi = Math.floor(x), yi = Math.floor(y);
+                var xf = x - xi, yf = y - yi;
+                var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+                var top = rand(xi, yi, s) * (1 - u) + rand(xi + 1, yi, s) * u;
+                var bottom = rand(xi, yi + 1, s) * (1 - u) + rand(xi + 1, yi + 1, s) * u;
+                return top * (1 - v) + bottom * v;
+            }
+            var out = new Float32Array(w * h);
+            for (var y = 0; y < h; y++) {
+                for (var x = 0; x < w; x++) {
+                    var px = x / w, py = y / w;
+                    out[y * w + x] =
+                        smooth(px * 3.2, py * 3.2, seed) * 0.55 +
+                        smooth(px * 7.1, py * 7.1, seed + 1) * 0.30 +
+                        smooth(px * 15.3, py * 15.3, seed + 2) * 0.15;
+                }
+            }
+            return out;
+        }
+
+        // The order paint arrives in: dark tones first and light ones last, as
+        // a painter lays in the drawing before the pale washes, broken up by
+        // blotches so it spreads from a few places instead of in bands.
+        function buildOrderMap(image) {
+            var w = MAP_WIDTH;
+            var h = Math.round(w * image.naturalHeight / image.naturalWidth);
+            var small = document.createElement('canvas');
+            small.width = w;
+            small.height = h;
+            var ctx = small.getContext('2d');
+            ctx.drawImage(image, 0, 0, w, h);
+            var pixels = ctx.getImageData(0, 0, w, h).data;
+
+            var n = w * h;
+            var light = new Float32Array(n);
+            for (var i = 0; i < n; i++) {
+                light[i] = 0.2126 * pixels[i * 4] + 0.7152 * pixels[i * 4 + 1] + 0.0722 * pixels[i * 4 + 2];
+            }
+            var tone = ranked(boxBlur(light, w, h, 3));
+
+            function order(seed) {
+                var spots = ranked(blotches(w, h, seed));
+                var mixed = new Float32Array(n);
+                for (var j = 0; j < n; j++) mixed[j] = tone[j] * 0.5 + spots[j] * 0.5;
+                return ranked(mixed);
+            }
+            var on = order(3);
+            var off = order(29);
+
+            var data = new Uint8Array(n * 4);
+            for (var k = 0; k < n; k++) {
+                data[k * 4] = Math.round(on[k] * 255);
+                data[k * 4 + 1] = Math.round(off[k] * 255);
+                data[k * 4 + 3] = 255;
+            }
+            return { data: data, width: w, height: h };
+        }
+
+        function ease(t) {
+            var s = t * t * (3 - 2 * t);
+            return t * 0.45 + s * 0.55;
+        }
+
+        // Where the loop is at a given time: how much is painted, and whether
+        // the paint is coming off.
+        function stateAt(ms) {
+            var t = ms - TIMING.wait;
+            if (t < 0) return { amount: 0, off: 0 };
+            var loop = TIMING.paintOn + TIMING.hold + TIMING.paintOff + TIMING.blank;
+            t = t % loop;
+            if (t < TIMING.paintOn) return { amount: ease(t / TIMING.paintOn), off: 0 };
+            t -= TIMING.paintOn;
+            if (t < TIMING.hold) return { amount: 1, off: 0 };
+            t -= TIMING.hold;
+            if (t < TIMING.paintOff) return { amount: 1 - ease(t / TIMING.paintOff), off: 1 };
+            return { amount: 0, off: 0 };
+        }
+
+        function start() {
+            var gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
+            if (!gl) throw new Error('WebGL is not available');
+
+            var program = gl.createProgram();
+            gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX));
+            gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT));
+            gl.linkProgram(program);
+            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                throw new Error(gl.getProgramInfoLog(program));
+            }
+            gl.useProgram(program);
+
+            var quad = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+            var aPos = gl.getAttribLocation(program, 'aPos');
+            gl.enableVertexAttribArray(aPos);
+            gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+            var map = buildOrderMap(img);
+            texture(gl, 0, img);
+            texture(gl, 1, map.data, map.width, map.height);
+            gl.uniform1i(gl.getUniformLocation(program, 'uImage'), 0);
+            gl.uniform1i(gl.getUniformLocation(program, 'uMap'), 1);
+            gl.uniform1f(gl.getUniformLocation(program, 'uAspect'), img.naturalHeight / img.naturalWidth);
+            var uAmount = gl.getUniformLocation(program, 'uAmount');
+            var uOff = gl.getUniformLocation(program, 'uOff');
+
+            function fit() {
+                var scale = Math.min(window.devicePixelRatio || 1, 2);
+                var w = Math.max(1, Math.round(img.clientWidth * scale));
+                var h = Math.max(1, Math.round(img.clientHeight * scale));
+                if (canvas.width !== w || canvas.height !== h) {
+                    canvas.width = w;
+                    canvas.height = h;
+                }
+                gl.viewport(0, 0, canvas.width, canvas.height);
+            }
+
+            var elapsed = 0;
+            var last = null;
+            var stopped = false;
+
+            function frame(now) {
+                if (stopped) return;
+                // A long gap means the page was in the background. Leave it
+                // out, so the loop resumes where it stopped instead of
+                // jumping ahead.
+                if (last !== null && now - last < 500) elapsed += now - last;
+                last = now;
+
+                fit();
+                var state = stateAt(elapsed);
+                gl.uniform1f(uAmount, state.amount);
+                gl.uniform1f(uOff, state.off);
+                gl.clearColor(0, 0, 0, 0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                requestAnimationFrame(frame);
+            }
+
+            canvas.addEventListener('webglcontextlost', function () {
+                stopped = true;
+                showPlainImage();
+            });
+
+            requestAnimationFrame(frame);
+        }
+
+        function begin() {
+            try {
+                start();
+            } catch (error) {
+                console.error('Painting could not start, showing the plain image:', error);
+                showPlainImage();
+            }
+        }
+
+        if (img.complete && img.naturalWidth) {
+            begin();
+        } else {
+            img.addEventListener('load', begin);
+            img.addEventListener('error', showPlainImage);
+        }
+    })();
+    </script>
 </body>
 </html>
